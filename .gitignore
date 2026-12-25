@@ -1,0 +1,7 @@
+.seen/
+target/
+*.o
+*.a
+*.so
+*.dylib
+*.dll
