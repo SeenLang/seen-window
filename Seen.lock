@@ -1,7 +1,48 @@
 version = 2
-manifest_sha256 = "c79004225042cfb304f91ff62fe1441fc8bc02f58fa4bfbd767885dc289ae5ed"
+manifest_sha256 = "a40cd0f5d295b4ad6e03c055ee225b946013e8dd6810d6f4550fded1ae819d3b"
 
 [root]
 name = "seen_window"
+version = "0.1.1"
+
+[[root.dependencies]]
+alias = "seen_mem"
+package = "seen/mem"
+registry_origin = "https://seen.yousef.codes/packages"
+requirement = "^0.1.0"
+resolved_version = "0.1.0"
+resolved_archive_sha256 = "e72d8f364bbf2b7a17dd7eb0a130dc5d69fcc528d218afcc8ce757df57f955e1"
+allow = ["ffi", "unsafe"]
+
+[[root.dependencies]]
+alias = "seen_sdl3"
+package = "seen/sdl3"
+registry_origin = "https://seen.yousef.codes/packages"
+requirement = "^0.1.0"
+resolved_version = "0.1.0"
+resolved_archive_sha256 = "a883e2658c3995ec379408049bb6b426abce9cc8662b845871859890a5992f03"
+allow = ["ffi", "native-link", "unsafe"]
+
+[[packages]]
+package = "seen/mem"
 version = "0.1.0"
+source = "hosted-registry"
+registry_origin = "https://seen.yousef.codes/packages"
+archive_sha256 = "e72d8f364bbf2b7a17dd7eb0a130dc5d69fcc528d218afcc8ce757df57f955e1"
+target_path = "packages/seen/mem/0.1.0/e72d8f364bbf2b7a17dd7eb0a130dc5d69fcc528d218afcc8ce757df57f955e1/mem-0.1.0.seenpkg.tgz"
+metadata_version = 783
+capabilities = ["ffi", "unsafe"]
+grants = ["ffi", "unsafe"]
+dependencies = []
+
+[[packages]]
+package = "seen/sdl3"
+version = "0.1.0"
+source = "hosted-registry"
+registry_origin = "https://seen.yousef.codes/packages"
+archive_sha256 = "a883e2658c3995ec379408049bb6b426abce9cc8662b845871859890a5992f03"
+target_path = "packages/seen/sdl3/0.1.0/a883e2658c3995ec379408049bb6b426abce9cc8662b845871859890a5992f03/sdl3-0.1.0.seenpkg.tgz"
+metadata_version = 783
+capabilities = ["ffi", "native-link", "unsafe"]
+grants = ["ffi", "native-link", "unsafe"]
 dependencies = []

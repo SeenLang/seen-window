@@ -1,0 +1,75 @@
+// UTF-8 bytes to Seen strings, for text that arrives from C (SDL, libc).
+
+let SEEN_WINDOW_UTF8_REPLACEMENT = 65533
+
+// Bytes 0..255 of UTF-8 text to code points. Malformed sequences (bad
+// leads, truncated or overlong sequences, surrogates, values past U+10FFFF)
+// become U+FFFD, one per offending byte.
+fun seen_window_utf8_code_points(bytes: Array<Int>) r: Array<Int> {
+    var points = Array<Int>()
+    var i = 0
+    let count = bytes.length()
+    while i < count {
+        let lead = bytes.get(i)
+        var need = 0
+        var codepoint = lead
+        if lead < 128 {
+            need = 0
+        } else if lead >= 194 && lead <= 223 {
+            need = 1
+            codepoint = lead & 31
+        } else if lead >= 224 && lead <= 239 {
+            need = 2
+            codepoint = lead & 15
+        } else if lead >= 240 && lead <= 244 {
+            need = 3
+            codepoint = lead & 7
+        } else {
+            need = -1
+        }
+        var valid = need >= 0 && i + need < count
+        var k = 1
+        while valid && k <= need {
+            let cont = bytes.get(i + k)
+            if cont < 128 || cont > 191 {
+                valid = false
+            } else {
+                codepoint = codepoint * 64 + (cont & 63)
+            }
+            k = k + 1
+        }
+        if valid && need == 2 && (codepoint < 2048 || (codepoint >= 55296 && codepoint <= 57343)) {
+            valid = false
+        }
+        if valid && need == 3 && (codepoint < 65536 || codepoint > 1114111) {
+            valid = false
+        }
+        if valid {
+            points.push(codepoint)
+            i = i + need + 1
+        } else {
+            points.push(SEEN_WINDOW_UTF8_REPLACEMENT)
+            i = i + 1
+        }
+    }
+    return points
+}
+
+// The code points of a Seen string (whose bytes are UTF-8).
+fun seen_window_string_code_points(text: String) r: Array<Int> {
+    var bytes = Array<Int>()
+    for i in 0..text.length() { bytes.push(text.byteAt(i)) }
+    return seen_window_utf8_code_points(bytes)
+}
+
+// Bytes 0..255 of UTF-8 text to a String. String.fromCharCode takes a code
+// point, so multi-byte sequences are decoded first; malformed ones become
+// U+FFFD instead of being re-encoded byte by byte.
+fun seen_window_utf8_decode(bytes: Array<Int>) r: String {
+    let points = seen_window_utf8_code_points(bytes)
+    var text = ""
+    for i in 0..points.length() {
+        text = text + String.fromCharCode(points.get(i))
+    }
+    return text
+}

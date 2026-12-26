@@ -1,0 +1,861 @@
+import seen_mem.error.{seen_error_set}
+import seen_mem.memory.{MemView, memViewAlloc, memViewFree, memViewNull}
+
+// Shared window runtime helpers for projects that still keep raw window handles
+// instead of a full Window object instance.
+
+let SDL_INIT_VIDEO: UInt32 = 32
+let SDL_INIT_AUDIO: UInt32 = 16
+let SDL_INIT_EVENTS: UInt32 = 16384
+let SDL_INIT_GAMEPAD: UInt32 = 8192
+
+let SDL_WINDOW_VULKAN: UInt64 = 268435456
+let SDL_WINDOW_RESIZABLE: UInt64 = 32
+
+extern fun seen_cstr_free(value: *Void) r: Void
+@safe
+extern "C" fun SDL_Init(flags: UInt32) r: Bool
+@safe
+extern "C" fun SDL_QuitSubSystem(flags: UInt32) r: Void
+extern "C" fun SDL_GetError() r: *Char
+extern "C" fun SDL_SetHint(name: *Char, value: *Char) r: Bool
+extern "C" fun SDL_GetCurrentVideoDriver() r: *Char
+extern "C" fun SDL_CreateWindow(title: *Char, w: Int, h: Int, flags: UInt64) r: *Void
+extern "C" fun SDL_DestroyWindow(window: *Void) r: Void
+extern "C" fun SDL_SetWindowTitle(window: *Void, title: *Char) r: Bool
+extern "C" fun SDL_ShowWindow(window: *Void) r: Bool
+extern "C" fun SDL_SetWindowSize(window: *Void, w: Int, h: Int) r: Bool
+extern "C" fun SDL_SetWindowFullscreen(window: *Void, fullscreen: Bool) r: Bool
+extern "C" fun SDL_GetWindowSizeInPixels(window: *Void, w: *Int, h: *Int) r: Bool
+extern "C" fun SDL_PollEvent(event: *Void) r: Bool
+@safe
+extern "C" fun SDL_GetTicks() r: UInt64
+// Nanoseconds since 1970 (SDL_Time is Sint64).
+extern "C" fun SDL_GetCurrentTime(ticks: *Int) r: Bool
+@safe
+extern "C" fun SDL_GetPerformanceCounter() r: UInt64
+@safe
+extern "C" fun SDL_GetPerformanceFrequency() r: UInt64
+@safe
+extern "C" fun SDL_DelayPrecise(ns: UInt64) r: Void
+extern "C" fun SDL_SetWindowRelativeMouseMode(window: *Void, enabled: Bool) r: Bool
+extern "C" fun SDL_GetRelativeMouseState(x: *Float, y: *Float) r: UInt32
+extern "C" fun getenv(name: *Char) r: *Char
+extern "C" fun chdir(path: *Char) r: Int32
+// SDL owns the base path; the pref path is the caller's to SDL_free.
+extern "C" fun SDL_GetBasePath() r: *Char
+extern "C" fun SDL_GetPrefPath(org: *Char, app: *Char) r: *Char
+extern "C" fun SDL_free(mem: *Char) r: Void
+@safe
+extern "C" fun SDL_InitSubSystem(flags: UInt32) r: Bool
+// Gamepads (SDL3). SDL_JoystickID is Uint32; button and axis are C enums.
+extern "C" fun SDL_OpenGamepad(instanceId: UInt32) r: *Void
+extern "C" fun SDL_CloseGamepad(gamepad: *Void) r: Void
+extern "C" fun SDL_GetGamepadButton(gamepad: *Void, button: Int32) r: Bool
+extern "C" fun SDL_GetGamepadAxis(gamepad: *Void, axis: Int32) r: Int16
+extern "C" fun SDL_GetGamepadName(gamepad: *Void) r: *Char
+// Text input (SDL3): UTF-8 text arrives as SDL_EVENT_TEXT_INPUT while on.
+extern "C" fun SDL_StartTextInput(window: *Void) r: Bool
+extern "C" fun SDL_StopTextInput(window: *Void) r: Bool
+
+// ptr must be 0 or a NUL-terminated UTF-8 string (read up to 4096 bytes).
+unsafe fun seen_window_copy_c_string(ptr: Int) r: String {
+    if ptr == 0 {
+        return ""
+    }
+
+    var bytes = Array<Int>()
+    var offset = 0
+    while offset < 4096 {
+        var byteValue = ptr_deref_i8(ptr + offset) as Int
+        if byteValue == 0 {
+            return seen_window_utf8_decode(bytes)
+        }
+        if byteValue < 0 {
+            byteValue = byteValue + 256
+        }
+        bytes.push(byteValue)
+        offset = offset + 1
+    }
+
+    return seen_window_utf8_decode(bytes)
+}
+
+fun seen_window_error_text() r: String {
+    var text = ""
+    // SDL_GetError returns SDL's NUL-terminated message buffer.
+    unsafe { text = seen_window_copy_c_string(SDL_GetError() as Int) }
+    if text != "" {
+        return text
+    }
+    return "unknown SDL error"
+}
+
+fun seen_window_env_value(name: String) r: String {
+    // getenv returns null or a NUL-terminated environment string.
+    unsafe { return seen_window_copy_c_string(getenv(name.toCString()) as Int) }
+}
+
+// Folder holding the executable, ending in a separator, or "".
+fun seen_window_base_path() r: String {
+    unsafe { return seen_window_copy_c_string(SDL_GetBasePath() as Int) }
+}
+
+// Per-user writable folder for org/app, created by SDL, ending in a
+// separator, or "" when the platform has none.
+fun seen_window_pref_path(org: String, app: String) r: String {
+    unsafe {
+        let raw = SDL_GetPrefPath(org.toCString(), app.toCString())
+        let path = seen_window_copy_c_string(raw as Int)
+        SDL_free(raw)
+        return path
+    }
+}
+
+fun seen_window_change_directory(path: String) r: Bool {
+    unsafe { return (chdir(path.toCString()) as Int) == 0 }
+}
+
+fun seen_window_char_at(str: String, index: Int) r: Int {
+    if index < 0 {
+        return 0
+    }
+    if index >= str.length() {
+        return 0
+    }
+    return str.byteAt(index)
+}
+
+fun seen_window_is_space(value: Int) r: Int {
+    if value == 9 { return 1 }
+    if value == 10 { return 1 }
+    if value == 13 { return 1 }
+    if value == 32 { return 1 }
+    return 0
+}
+
+fun seen_window_append_char(text: String, value: Int) r: String {
+    if value <= 0 {
+        return text
+    }
+    return text + String.fromCharCode(value)
+}
+
+fun seen_window_comma_item(str: String, index: Int) r: String {
+    var current = 0
+    var item = ""
+    var started = false
+    for i in 0..str.length() {
+        let ch = seen_window_char_at(str, i)
+        if ch == 44 {
+            if current == index {
+                return item
+            }
+            current = current + 1
+            item = ""
+            started = false
+        } else if current == index {
+            if started {
+                item = seen_window_append_char(item, ch)
+            } else if seen_window_is_space(ch) == 0 {
+                item = seen_window_append_char(item, ch)
+                started = true
+            }
+        }
+    }
+    if current == index {
+        return item
+    }
+    return ""
+}
+
+fun seen_window_default_video_driver_policy() r: String {
+    return "wayland,x11"
+}
+
+fun seen_window_requested_video_driver_policy() r: String {
+    var policy = seen_window_env_value("SEEN_WINDOW_VIDEO_DRIVER")
+    if policy != "" { return policy }
+    policy = seen_window_env_value("HEARTON_SDL_VIDEO_DRIVER")
+    if policy != "" { return policy }
+    policy = seen_window_env_value("SDL_VIDEO_DRIVER")
+    if policy != "" { return policy }
+    policy = seen_window_env_value("SDL_VIDEODRIVER")
+    if policy != "" { return policy }
+    return seen_window_default_video_driver_policy()
+}
+
+fun seen_window_normalize_video_driver_policy(policy: String) r: String {
+    if policy == "auto" { return seen_window_default_video_driver_policy() }
+    if policy == "default" { return seen_window_default_video_driver_policy() }
+    return policy
+}
+
+fun seen_window_configure_video_backend() r: String {
+    let policy = seen_window_normalize_video_driver_policy(seen_window_requested_video_driver_policy())
+    if policy == "" { return policy }
+    // SDL copies both C strings.
+    var accepted = false
+    unsafe { accepted = SDL_SetHint("SDL_VIDEO_DRIVER".toCString(), policy.toCString()) }
+    if not accepted {
+        seen_error_set(1, 6, "SDL video backend policy rejected: " + policy)
+    }
+    return policy
+}
+
+fun seen_window_try_configure_video_backend(policy: String) r: Int {
+    if policy == "" { return 1 }
+    // SDL copies both C strings.
+    var accepted = false
+    unsafe { accepted = SDL_SetHint("SDL_VIDEO_DRIVER".toCString(), policy.toCString()) }
+    if not accepted {
+        return 0
+    }
+    return 1
+}
+
+fun seen_window_current_video_driver() r: String {
+    // SDL returns null or a static driver name.
+    unsafe { return seen_window_copy_c_string(SDL_GetCurrentVideoDriver() as Int) }
+}
+
+fun seen_window_selected_video_driver_label() r: String {
+    let selected = seen_window_current_video_driver()
+    if selected == "" {
+        return "none"
+    }
+    return selected
+}
+
+fun seen_window_first_video_backend(policy: String) r: String {
+    return seen_window_comma_item(policy, 0)
+}
+
+fun seen_window_configured_video_driver_policy() r: String {
+    return seen_window_normalize_video_driver_policy(seen_window_requested_video_driver_policy())
+}
+
+fun seen_window_video_backend_request_source() r: String {
+    if seen_window_env_value("SEEN_WINDOW_VIDEO_DRIVER") != "" { return "SEEN_WINDOW_VIDEO_DRIVER" }
+    if seen_window_env_value("HEARTON_SDL_VIDEO_DRIVER") != "" { return "HEARTON_SDL_VIDEO_DRIVER" }
+    if seen_window_env_value("SDL_VIDEO_DRIVER") != "" { return "SDL_VIDEO_DRIVER" }
+    if seen_window_env_value("SDL_VIDEODRIVER") != "" { return "SDL_VIDEODRIVER" }
+    return "default"
+}
+
+fun seen_window_video_backend_fallback_status_for(policy: String, selected: String) r: String {
+    if selected == "" {
+        return "unknown"
+    }
+    if selected == "none" {
+        return "unknown"
+    }
+    let preferred = seen_window_first_video_backend(policy)
+    if preferred == "" {
+        return "unknown"
+    }
+    if selected == preferred {
+        return "no"
+    }
+    return "yes"
+}
+
+fun seen_window_video_backend_fallback_status() r: String {
+    return seen_window_video_backend_fallback_status_for(seen_window_configured_video_driver_policy(), seen_window_current_video_driver())
+}
+
+fun seen_window_env_log_value(name: String) r: String {
+    let value = seen_window_env_value(name)
+    if value == "" {
+        return "<unset>"
+    }
+    return value
+}
+
+fun seen_window_display_env_context() r: String {
+    return "XDG_SESSION_TYPE=" + seen_window_env_log_value("XDG_SESSION_TYPE") +
+        " WAYLAND_DISPLAY=" + seen_window_env_log_value("WAYLAND_DISPLAY") +
+        " DISPLAY=" + seen_window_env_log_value("DISPLAY")
+}
+
+fun seen_window_video_backend_diagnostic_summary() r: String {
+    let requested = seen_window_requested_video_driver_policy()
+    let policy = seen_window_configured_video_driver_policy()
+    let selected = seen_window_selected_video_driver_label()
+    return "requested=" + requested +
+        " source=" + seen_window_video_backend_request_source() +
+        " policy=" + policy +
+        " preferred=" + seen_window_first_video_backend(policy) +
+        " selected=" + selected +
+        " fallback=" + seen_window_video_backend_fallback_status_for(policy, selected) +
+        " " + seen_window_display_env_context()
+}
+
+let SEEN_SDL_EVENT_NONE = 0
+let SEEN_SDL_EVENT_QUIT = 1
+let SEEN_SDL_EVENT_KEY_DOWN = 2
+let SEEN_SDL_EVENT_KEY_UP = 3
+let SEEN_SDL_EVENT_MOUSE_MOTION = 4
+let SEEN_SDL_EVENT_MOUSE_BUTTON_DOWN = 5
+let SEEN_SDL_EVENT_MOUSE_BUTTON_UP = 6
+let SEEN_SDL_EVENT_MOUSE_WHEEL = 7
+let SEEN_SDL_EVENT_WINDOW_RESIZED = 8
+let SEEN_SDL_EVENT_WINDOW_EXPOSED = 9
+let SEEN_SDL_EVENT_WINDOW_FOCUS_GAINED = 10
+let SEEN_SDL_EVENT_WINDOW_FOCUS_LOST = 11
+let SEEN_SDL_EVENT_WINDOW_MINIMIZED = 12
+let SEEN_SDL_EVENT_WINDOW_RESTORED = 13
+let SEEN_SDL_EVENT_TEXT_INPUT = 14
+let SEEN_SDL_EVENT_GAMEPAD_ADDED = 15
+let SEEN_SDL_EVENT_GAMEPAD_REMOVED = 16
+
+let SDL_EVENT_QUIT_RAW = 256
+let SDL_EVENT_KEY_DOWN_RAW = 768
+let SDL_EVENT_KEY_UP_RAW = 769
+let SDL_EVENT_TEXT_INPUT_RAW = 771
+let SDL_EVENT_GAMEPAD_ADDED_RAW = 1619
+let SDL_EVENT_GAMEPAD_REMOVED_RAW = 1620
+let SDL_EVENT_MOUSE_MOTION_RAW = 1024
+let SDL_EVENT_MOUSE_BUTTON_DOWN_RAW = 1025
+let SDL_EVENT_MOUSE_BUTTON_UP_RAW = 1026
+let SDL_EVENT_MOUSE_WHEEL_RAW = 1027
+let SDL_EVENT_WINDOW_EXPOSED_RAW = 516
+let SDL_EVENT_WINDOW_RESIZED_RAW = 518
+let SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED_RAW = 519
+let SDL_EVENT_WINDOW_MINIMIZED_RAW = 521
+let SDL_EVENT_WINDOW_RESTORED_RAW = 523
+let SDL_EVENT_WINDOW_FOCUS_GAINED_RAW = 526
+let SDL_EVENT_WINDOW_FOCUS_LOST_RAW = 527
+let SDL_EVENT_WINDOW_CLOSE_REQUESTED_RAW = 528
+
+let SDL_EVENT_SIZE_BYTES = 128
+let SDL_EVENT_TYPE_OFFSET = 0
+let SDL_KEY_SCANCODE_OFFSET = 24
+let SDL_MOUSE_MOTION_X_OFFSET = 28
+let SDL_MOUSE_MOTION_Y_OFFSET = 32
+let SDL_MOUSE_MOTION_XREL_OFFSET = 36
+let SDL_MOUSE_MOTION_YREL_OFFSET = 40
+let SDL_MOUSE_BUTTON_BUTTON_OFFSET = 24
+let SDL_MOUSE_BUTTON_X_OFFSET = 28
+let SDL_MOUSE_BUTTON_Y_OFFSET = 32
+let SDL_MOUSE_WHEEL_X_OFFSET = 24
+let SDL_MOUSE_WHEEL_Y_OFFSET = 28
+let SDL_WINDOW_DATA1_OFFSET = 20
+let SDL_WINDOW_DATA2_OFFSET = 24
+let SDL_TEXT_INPUT_TEXT_OFFSET = 24
+let SDL_GAMEPAD_DEVICE_WHICH_OFFSET = 16
+
+var g_seen_window_active_handle: Int = 0
+// Two f32 slots SDL_GetRelativeMouseState writes into; freed by seen_sdl_quit.
+var g_seen_window_relative_mouse_xy: MemView = memViewNull()
+var g_seen_window_relative_mouse_dx: Int = 0
+var g_seen_window_relative_mouse_dy: Int = 0
+var g_seen_window_relative_mouse_requested: Int = 0
+var g_seen_window_relative_mouse_status: Int = 0
+var g_seen_window_relative_mouse_error: String = ""
+
+fun seen_window_event_name(eventType: Int) r: String {
+    if eventType == SEEN_SDL_EVENT_QUIT { return "quit" }
+    if eventType == SEEN_SDL_EVENT_KEY_DOWN { return "key-down" }
+    if eventType == SEEN_SDL_EVENT_KEY_UP { return "key-up" }
+    if eventType == SEEN_SDL_EVENT_MOUSE_MOTION { return "mouse-motion" }
+    if eventType == SEEN_SDL_EVENT_MOUSE_BUTTON_DOWN { return "mouse-button-down" }
+    if eventType == SEEN_SDL_EVENT_MOUSE_BUTTON_UP { return "mouse-button-up" }
+    if eventType == SEEN_SDL_EVENT_MOUSE_WHEEL { return "mouse-wheel" }
+    if eventType == SEEN_SDL_EVENT_WINDOW_RESIZED { return "window-resized" }
+    if eventType == SEEN_SDL_EVENT_WINDOW_EXPOSED { return "window-exposed" }
+    if eventType == SEEN_SDL_EVENT_WINDOW_FOCUS_GAINED { return "window-focus-gained" }
+    if eventType == SEEN_SDL_EVENT_WINDOW_FOCUS_LOST { return "window-focus-lost" }
+    if eventType == SEEN_SDL_EVENT_WINDOW_MINIMIZED { return "window-minimized" }
+    if eventType == SEEN_SDL_EVENT_WINDOW_RESTORED { return "window-restored" }
+    if eventType == SEEN_SDL_EVENT_TEXT_INPUT { return "text-input" }
+    if eventType == SEEN_SDL_EVENT_GAMEPAD_ADDED { return "gamepad-added" }
+    if eventType == SEEN_SDL_EVENT_GAMEPAD_REMOVED { return "gamepad-removed" }
+    return "none"
+}
+
+fun seen_window_relative_mouse_status_label(status: Int) r: String {
+    if status > 0 { return "enabled" }
+    if status < 0 { return "failed" }
+    return "disabled"
+}
+
+fun seen_window_relative_mouse_requested() r: Int {
+    return g_seen_window_relative_mouse_requested
+}
+
+fun seen_window_relative_mouse_status() r: Int {
+    return g_seen_window_relative_mouse_status
+}
+
+fun seen_window_relative_mouse_error() r: String {
+    return g_seen_window_relative_mouse_error
+}
+
+fun seen_window_relative_mouse_diagnostic_summary() r: String {
+    return "requested=" + g_seen_window_relative_mouse_requested.toString() +
+        " status=" + seen_window_relative_mouse_status_label(g_seen_window_relative_mouse_status) +
+        " backend=" + seen_window_selected_video_driver_label() +
+        " error=" + g_seen_window_relative_mouse_error
+}
+
+// Gamepads are optional: without the subsystem the game still runs on
+// keyboard and mouse.
+fun seen_sdl_init_gamepads() {
+    let _ = SDL_InitSubSystem(SDL_INIT_GAMEPAD)
+}
+
+fun seen_sdl_init() r: Int {
+    let flags = SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_AUDIO
+    let backendPolicy = seen_window_normalize_video_driver_policy(seen_window_requested_video_driver_policy())
+    var itemIndex = 0
+    var attempted = ""
+    var lastError = ""
+    var backend = seen_window_comma_item(backendPolicy, itemIndex)
+
+    if backend == "" {
+        let result = SDL_Init(flags)
+        if result {
+            seen_sdl_init_gamepads()
+            return 0
+        }
+        seen_error_set(1, 1, "SDL init failed for video backends '" + backendPolicy + "': " + seen_window_error_text())
+        return -1
+    }
+
+    while backend != "" {
+        if attempted == "" {
+            attempted = backend
+        } else {
+            attempted = attempted + "," + backend
+        }
+        if seen_window_try_configure_video_backend(backend) == 1 {
+            let result = SDL_Init(flags)
+            if result {
+                seen_sdl_init_gamepads()
+                return 0
+            }
+            lastError = seen_window_error_text()
+            SDL_QuitSubSystem(flags)
+        } else {
+            lastError = "SDL video backend policy rejected: " + backend
+        }
+        itemIndex = itemIndex + 1
+        backend = seen_window_comma_item(backendPolicy, itemIndex)
+    }
+
+    seen_error_set(1, 1, "SDL init failed for video backends '" + backendPolicy + "' (tried " + attempted + "): " + lastError)
+    return -1
+}
+
+fun hearton_sdl_create_window_vulkan(title: String, width: Int, height: Int) r: Int {
+    let flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE
+    var handle: *Void = null
+    // SDL copies the title.
+    unsafe { handle = SDL_CreateWindow(title.toCString(), width, height, flags) }
+    if handle == null {
+        seen_error_set(1, 2, "SDL window creation failed on video backend '" + seen_window_current_video_driver() + "': " + seen_window_error_text())
+        return 0
+    }
+    return handle as Int
+}
+
+// The window helpers below take an SDL window handle from
+// hearton_sdl_create_window_vulkan that has not been destroyed.
+fun seen_sdl_show_window(handle: Int) {
+    unsafe { SDL_ShowWindow(handle as *Void) }
+}
+
+fun seen_sdl_set_window_size(handle: Int, width: Int, height: Int) r: Int {
+    if handle == 0 { return 0 }
+    if width <= 0 || height <= 0 { return 0 }
+    var resized = false
+    unsafe { resized = SDL_SetWindowSize(handle as *Void, width, height) }
+    if resized { return 1 }
+    seen_error_set(1, 7, "SDL window resize failed: " + seen_window_error_text())
+    return 0
+}
+
+fun seen_sdl_set_window_fullscreen(handle: Int, enabled: Int) r: Int {
+    if handle == 0 { return 0 }
+    let active = enabled != 0
+    var changed = false
+    unsafe { changed = SDL_SetWindowFullscreen(handle as *Void, active) }
+    if changed { return 1 }
+    seen_error_set(1, 8, "SDL fullscreen change failed: " + seen_window_error_text())
+    return 0
+}
+
+fun seen_window_delay_precise_ns(ns: Int) {
+    if ns <= 0 { return }
+    SDL_DelayPrecise(ns as UInt64)
+}
+
+fun seen_window_drawable_extent_valid(width: Int, height: Int) r: Int {
+    if width <= 0 {
+        return 0
+    }
+    if height <= 0 {
+        return 0
+    }
+    return 1
+}
+
+fun seen_sdl_window_pixel_width(handle: Int, fallbackWidth: Int) r: Int {
+    if handle == 0 {
+        return fallbackWidth
+    }
+
+    let size = memViewAlloc(8)
+    if size.isNull() {
+        return fallbackWidth
+    }
+
+    size.storeI32(0, fallbackWidth)
+    size.storeI32(4, 0)
+    // SDL writes one int to each of the two slots of the 8-byte block.
+    var ok = false
+    unsafe { ok = SDL_GetWindowSizeInPixels(handle as *Void, size.address as *Int, (size.address + 4) as *Int) }
+    if not ok {
+        unsafe { memViewFree(size) }
+        return fallbackWidth
+    }
+
+    let width = size.loadI32(0)
+    unsafe { memViewFree(size) }
+    return width
+}
+
+fun seen_sdl_window_pixel_height(handle: Int, fallbackHeight: Int) r: Int {
+    if handle == 0 {
+        return fallbackHeight
+    }
+
+    let size = memViewAlloc(8)
+    if size.isNull() {
+        return fallbackHeight
+    }
+
+    size.storeI32(0, 0)
+    size.storeI32(4, fallbackHeight)
+    // SDL writes one int to each of the two slots of the 8-byte block.
+    var ok = false
+    unsafe { ok = SDL_GetWindowSizeInPixels(handle as *Void, size.address as *Int, (size.address + 4) as *Int) }
+    if not ok {
+        unsafe { memViewFree(size) }
+        return fallbackHeight
+    }
+
+    let height = size.loadI32(4)
+    unsafe { memViewFree(size) }
+    return height
+}
+
+// Destroys the window; the caller drops its handle afterwards.
+fun seen_sdl_destroy_window(handle: Int) {
+    unsafe { SDL_DestroyWindow(handle as *Void) }
+}
+
+// eventOut must hold a whole SDL_Event (checked).
+fun seen_sdl_poll_event(eventOut: MemView) r: Int {
+    eventOut.checkRange(0, SDL_EVENT_SIZE_BYTES)
+    // SDL3 returns a C bool; only its low byte is defined.
+    let pending = unsafe { SDL_PollEvent(eventOut.address as *Void) }
+    if pending { return 1 }
+    return 0
+}
+
+fun seen_sdl_get_ticks() r: Int {
+    return SDL_GetTicks() as Int
+}
+
+// The computer's clock in UTC nanoseconds since 1970, or 0 when it has none.
+fun seen_sdl_current_time_ns() r: Int {
+    let out = memViewAlloc(8)
+    if out.isNull() { return 0 }
+    var now = 0
+    // out is this function's own block of the 8 bytes SDL writes.
+    unsafe {
+        if SDL_GetCurrentTime(out.address as *Int) { now = out.loadI64(0) }
+        memViewFree(out)
+    }
+    return now
+}
+
+fun hearton_sdl_get_ticks_ns() r: Int {
+    let counter = SDL_GetPerformanceCounter() as Int
+    let frequency = SDL_GetPerformanceFrequency() as Int
+    if frequency <= 0 {
+        return (SDL_GetTicks() as Int) * 1000000
+    }
+
+    let wholeNs = (counter / frequency) * 1000000000
+    let partialNs = ((counter % frequency) * 1000000000) / frequency
+    return wholeNs + partialNs
+}
+
+fun seen_sdl_set_relative_mouse(enabled: Int) {
+    g_seen_window_relative_mouse_requested = enabled
+    g_seen_window_relative_mouse_error = ""
+    if g_seen_window_active_handle == 0 {
+        g_seen_window_relative_mouse_status = -1
+        g_seen_window_relative_mouse_error = "no-active-window"
+        return
+    }
+
+    let active = enabled != 0
+    var changed = false
+    unsafe { changed = SDL_SetWindowRelativeMouseMode(g_seen_window_active_handle as *Void, active) }
+    if not changed {
+        g_seen_window_relative_mouse_status = -1
+        g_seen_window_relative_mouse_error = seen_window_error_text()
+        seen_error_set(1, 5, "SDL relative mouse mode failed on backend '" + seen_window_selected_video_driver_label() + "': " + g_seen_window_relative_mouse_error)
+        return
+    }
+    if enabled != 0 {
+        g_seen_window_relative_mouse_status = 1
+    } else {
+        g_seen_window_relative_mouse_status = 0
+    }
+}
+
+fun seen_sdl_capture_relative_mouse_state() {
+    g_seen_window_relative_mouse_dx = 0
+    g_seen_window_relative_mouse_dy = 0
+
+    if g_seen_window_relative_mouse_xy.isNull() {
+        g_seen_window_relative_mouse_xy = memViewAlloc(8)
+    }
+    let xy = g_seen_window_relative_mouse_xy
+    if xy.isNull() {
+        return
+    }
+
+    xy.storeF32(0, 0.0)
+    xy.storeF32(4, 0.0)
+    // SDL writes one float to each slot of the 8-byte block.
+    unsafe { let _ = SDL_GetRelativeMouseState(xy.address as *Float, (xy.address + 4) as *Float) }
+    g_seen_window_relative_mouse_dx = xy.loadF32(0) as Int
+    g_seen_window_relative_mouse_dy = xy.loadF32(4) as Int
+}
+
+fun seen_sdl_relative_mouse_dx() r: Int {
+    return g_seen_window_relative_mouse_dx
+}
+
+fun seen_sdl_relative_mouse_dy() r: Int {
+    return g_seen_window_relative_mouse_dy
+}
+
+fun hearton_sdl_alloc_event_buffer() r: MemView {
+    return memViewAlloc(SDL_EVENT_SIZE_BYTES)
+}
+
+// No copy of buf may be used afterwards.
+unsafe fun hearton_seen_sdl_free_event_buffer(buf: MemView) {
+    memViewFree(buf)
+}
+
+fun seen_sdl_quit() {
+    if not g_seen_window_relative_mouse_xy.isNull() {
+        // Only this global holds the block; it is reset right after.
+        unsafe { memViewFree(g_seen_window_relative_mouse_xy) }
+        g_seen_window_relative_mouse_xy = memViewNull()
+    }
+    g_seen_window_relative_mouse_dx = 0
+    g_seen_window_relative_mouse_dy = 0
+    SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_AUDIO)
+}
+
+fun hearton_seen_sdl_event_type(eventBuf: MemView) r: Int {
+    let rawType = eventBuf.loadI32(0)
+    if rawType == SDL_EVENT_QUIT_RAW || rawType == SDL_EVENT_WINDOW_CLOSE_REQUESTED_RAW {
+        return SEEN_SDL_EVENT_QUIT
+    }
+    if rawType == SDL_EVENT_KEY_DOWN_RAW {
+        return SEEN_SDL_EVENT_KEY_DOWN
+    }
+    if rawType == SDL_EVENT_KEY_UP_RAW {
+        return SEEN_SDL_EVENT_KEY_UP
+    }
+    if rawType == SDL_EVENT_TEXT_INPUT_RAW {
+        return SEEN_SDL_EVENT_TEXT_INPUT
+    }
+    if rawType == SDL_EVENT_GAMEPAD_ADDED_RAW {
+        return SEEN_SDL_EVENT_GAMEPAD_ADDED
+    }
+    if rawType == SDL_EVENT_GAMEPAD_REMOVED_RAW {
+        return SEEN_SDL_EVENT_GAMEPAD_REMOVED
+    }
+    if rawType == SDL_EVENT_MOUSE_MOTION_RAW {
+        return SEEN_SDL_EVENT_MOUSE_MOTION
+    }
+    if rawType == SDL_EVENT_MOUSE_BUTTON_DOWN_RAW {
+        return SEEN_SDL_EVENT_MOUSE_BUTTON_DOWN
+    }
+    if rawType == SDL_EVENT_MOUSE_BUTTON_UP_RAW {
+        return SEEN_SDL_EVENT_MOUSE_BUTTON_UP
+    }
+    if rawType == SDL_EVENT_MOUSE_WHEEL_RAW {
+        return SEEN_SDL_EVENT_MOUSE_WHEEL
+    }
+    if rawType == SDL_EVENT_WINDOW_EXPOSED_RAW {
+        return SEEN_SDL_EVENT_WINDOW_EXPOSED
+    }
+    if rawType == SDL_EVENT_WINDOW_RESIZED_RAW || rawType == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED_RAW {
+        return SEEN_SDL_EVENT_WINDOW_RESIZED
+    }
+    if rawType == SDL_EVENT_WINDOW_MINIMIZED_RAW {
+        return SEEN_SDL_EVENT_WINDOW_MINIMIZED
+    }
+    if rawType == SDL_EVENT_WINDOW_RESTORED_RAW {
+        return SEEN_SDL_EVENT_WINDOW_RESTORED
+    }
+    if rawType == SDL_EVENT_WINDOW_FOCUS_GAINED_RAW {
+        return SEEN_SDL_EVENT_WINDOW_FOCUS_GAINED
+    }
+    if rawType == SDL_EVENT_WINDOW_FOCUS_LOST_RAW {
+        return SEEN_SDL_EVENT_WINDOW_FOCUS_LOST
+    }
+    return SEEN_SDL_EVENT_NONE
+}
+
+// SDL_TextInputEvent.text: UTF-8, valid until the next poll.
+fun hearton_sdl_event_text(eventBuf: MemView) r: String {
+    let textPtr = eventBuf.loadI64(SDL_TEXT_INPUT_TEXT_OFFSET)
+    unsafe { return seen_window_copy_c_string(textPtr) }
+}
+
+// SDL_GamepadDeviceEvent.which, an unsigned 32-bit joystick instance id.
+fun hearton_sdl_event_gamepad_id(eventBuf: MemView) r: Int {
+    return eventBuf.loadI32(SDL_GAMEPAD_DEVICE_WHICH_OFFSET) & 4294967295
+}
+
+// Gamepad handles are SDL_Gamepad pointers from seen_sdl_open_gamepad, or 0.
+fun seen_sdl_open_gamepad(instanceId: Int) r: Int {
+    var handle: *Void = null
+    unsafe { handle = SDL_OpenGamepad(instanceId as UInt32) }
+    if handle == null { return 0 }
+    return handle as Int
+}
+
+fun seen_sdl_close_gamepad(handle: Int) {
+    if handle == 0 { return }
+    unsafe { SDL_CloseGamepad(handle as *Void) }
+}
+
+fun seen_sdl_gamepad_button(handle: Int, button: Int) r: Bool {
+    if handle == 0 { return false }
+    var down = false
+    unsafe { down = SDL_GetGamepadButton(handle as *Void, button as Int32) }
+    return down
+}
+
+// Raw axis value: -32768..32767 for sticks, 0..32767 for triggers.
+fun seen_sdl_gamepad_axis(handle: Int, axis: Int) r: Int {
+    if handle == 0 { return 0 }
+    var value: Int16 = 0
+    unsafe { value = SDL_GetGamepadAxis(handle as *Void, axis as Int32) }
+    return value as Int
+}
+
+fun seen_sdl_gamepad_name(handle: Int) r: String {
+    if handle == 0 { return "" }
+    unsafe { return seen_window_copy_c_string(SDL_GetGamepadName(handle as *Void) as Int) }
+}
+
+fun seen_sdl_start_text_input(windowHandle: Int) r: Bool {
+    if windowHandle == 0 { return false }
+    var started = false
+    unsafe { started = SDL_StartTextInput(windowHandle as *Void) }
+    return started
+}
+
+fun seen_sdl_stop_text_input(windowHandle: Int) r: Bool {
+    if windowHandle == 0 { return false }
+    var stopped = false
+    unsafe { stopped = SDL_StopTextInput(windowHandle as *Void) }
+    return stopped
+}
+
+fun hearton_sdl_event_key_scancode(eventBuf: MemView) r: Int {
+    return eventBuf.loadI32(SDL_KEY_SCANCODE_OFFSET)
+}
+
+fun hearton_sdl_event_mouse_dx(eventBuf: MemView) r: Int {
+    let dx = eventBuf.loadF32(SDL_MOUSE_MOTION_XREL_OFFSET)
+    return dx as Int
+}
+
+fun hearton_sdl_event_mouse_x(eventBuf: MemView) r: Int {
+    let x = eventBuf.loadF32(SDL_MOUSE_MOTION_X_OFFSET)
+    return x as Int
+}
+
+fun hearton_sdl_event_mouse_y(eventBuf: MemView) r: Int {
+    let y = eventBuf.loadF32(SDL_MOUSE_MOTION_Y_OFFSET)
+    return y as Int
+}
+
+fun hearton_sdl_event_mouse_dy(eventBuf: MemView) r: Int {
+    let dy = eventBuf.loadF32(SDL_MOUSE_MOTION_YREL_OFFSET)
+    return dy as Int
+}
+
+fun hearton_sdl_event_mouse_button(eventBuf: MemView) r: Int {
+    return eventBuf.loadI32(SDL_MOUSE_BUTTON_BUTTON_OFFSET) % 256
+}
+
+fun hearton_sdl_event_mouse_button_x(eventBuf: MemView) r: Int {
+    let x = eventBuf.loadF32(SDL_MOUSE_BUTTON_X_OFFSET)
+    return x as Int
+}
+
+fun hearton_sdl_event_mouse_button_y(eventBuf: MemView) r: Int {
+    let y = eventBuf.loadF32(SDL_MOUSE_BUTTON_Y_OFFSET)
+    return y as Int
+}
+
+fun hearton_sdl_event_mouse_wheel_x(eventBuf: MemView) r: Float {
+    let x = eventBuf.loadF32(SDL_MOUSE_WHEEL_X_OFFSET)
+    return x
+}
+
+fun hearton_sdl_event_mouse_wheel_y(eventBuf: MemView) r: Float {
+    let y = eventBuf.loadF32(SDL_MOUSE_WHEEL_Y_OFFSET)
+    return y
+}
+
+fun hearton_sdl_event_window_w(eventBuf: MemView) r: Int {
+    return eventBuf.loadI32(SDL_WINDOW_DATA1_OFFSET)
+}
+
+fun hearton_sdl_event_window_h(eventBuf: MemView) r: Int {
+    return eventBuf.loadI32(SDL_WINDOW_DATA2_OFFSET)
+}
+
+fun seen_window_set_active_handle(handle: Int) {
+    g_seen_window_active_handle = handle
+}
+
+fun seen_window_active_handle() r: Int {
+    return g_seen_window_active_handle
+}
+
+fun seen_window_set_active_title(title: String) r: Int {
+    if g_seen_window_active_handle == 0 {
+        return -1
+    }
+    var result = false
+    // SDL copies the title; the C copy is freed right after.
+    unsafe {
+        let cTitle = title.toCString()
+        result = SDL_SetWindowTitle(g_seen_window_active_handle as *Void, cTitle)
+        seen_cstr_free(cTitle as *Void)
+    }
+    if not result {
+        seen_error_set(1, 4, "SDL title update failed: " + seen_window_error_text())
+        return -1
+    }
+    return 0
+}

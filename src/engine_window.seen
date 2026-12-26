@@ -1,0 +1,323 @@
+import seen_mem.memory.{MemView, memViewNull}
+
+// Package-owned SDL window wrapper for HeartOn and other Seen projects.
+// Keeps the remaining native window bridge behind a shared Seen API.
+
+let EVENT_NONE = 0
+let EVENT_QUIT = 1
+let EVENT_KEY_DOWN = 2
+let EVENT_KEY_UP = 3
+let EVENT_MOUSE_MOTION = 4
+let EVENT_MOUSE_BUTTON_DOWN = 5
+let EVENT_MOUSE_BUTTON_UP = 6
+let EVENT_MOUSE_WHEEL = 7
+let EVENT_WINDOW_RESIZED = 8
+let EVENT_WINDOW_EXPOSED = 9
+let EVENT_WINDOW_FOCUS_GAINED = 10
+let EVENT_WINDOW_FOCUS_LOST = 11
+let EVENT_WINDOW_MINIMIZED = 12
+let EVENT_WINDOW_RESTORED = 13
+let EVENT_TEXT_INPUT = 14
+let EVENT_GAMEPAD_ADDED = 15
+let EVENT_GAMEPAD_REMOVED = 16
+
+fun seen_window_ticks() r: Int {
+    return seen_sdl_get_ticks()
+}
+
+fun seen_window_ticks_ns() r: Int {
+    return hearton_sdl_get_ticks_ns()
+}
+
+class KeyEvent {
+    var scancode: Int
+    var keycode: Int
+    var modifiers: Int
+
+    static fun new() r: KeyEvent {
+        return KeyEvent { scancode: 0, keycode: 0, modifiers: 0 }
+    }
+}
+
+class MouseEvent {
+    var x: Int
+    var y: Int
+    var deltaX: Int
+    var deltaY: Int
+    var button: Int
+
+    static fun new() r: MouseEvent {
+        return MouseEvent { x: 0, y: 0, deltaX: 0, deltaY: 0, button: 0 }
+    }
+}
+
+class WheelEvent {
+    var deltaX: Float
+    var deltaY: Float
+
+    static fun new() r: WheelEvent {
+        return WheelEvent { deltaX: 0.0, deltaY: 0.0 }
+    }
+}
+
+class ResizeEvent {
+    var width: Int
+    var height: Int
+
+    static fun new() r: ResizeEvent {
+        return ResizeEvent { width: 0, height: 0 }
+    }
+}
+
+class Event {
+    var eventType: Int
+    var keyEvent: KeyEvent
+    var mouseEvent: MouseEvent
+    var wheelEvent: WheelEvent
+    var resizeEvent: ResizeEvent
+    // EVENT_TEXT_INPUT: the UTF-8 text typed.
+    var text: String
+    // EVENT_GAMEPAD_ADDED / EVENT_GAMEPAD_REMOVED: the joystick instance id.
+    var deviceId: Int
+
+    static fun new() r: Event {
+        return Event {
+            eventType: EVENT_NONE,
+            keyEvent: KeyEvent.new(),
+            mouseEvent: MouseEvent.new(),
+            wheelEvent: WheelEvent.new(),
+            resizeEvent: ResizeEvent.new(),
+            text: "",
+            deviceId: 0
+        }
+    }
+}
+
+class Window {
+    var handle: Int
+    var width: Int
+    var height: Int
+    var shouldCloseFlag: Int
+    var lastTime: Int
+    var currentTime: Int
+    // Native SDL_Event block owned by this window; freed by destroy().
+    var eventBuffer: MemView
+
+    static fun invalid() r: Window {
+        return Window {
+            handle: 0,
+            width: 0,
+            height: 0,
+            shouldCloseFlag: 0,
+            lastTime: 0,
+            currentTime: 0,
+            eventBuffer: memViewNull()
+        }
+    }
+
+    static fun newVulkan(title: String, width: Int, height: Int) r: Window {
+        let initResult = seen_sdl_init()
+        var windowHandle = 0
+        var evtBuf = memViewNull()
+        var drawableWidth = width
+        var drawableHeight = height
+        if initResult == 0 {
+            windowHandle = hearton_sdl_create_window_vulkan(title, width, height)
+            if windowHandle != 0 {
+                seen_window_set_active_handle(windowHandle)
+                evtBuf = hearton_sdl_alloc_event_buffer()
+                drawableWidth = seen_sdl_window_pixel_width(windowHandle, width)
+                drawableHeight = seen_sdl_window_pixel_height(windowHandle, height)
+            }
+        }
+        let now = seen_sdl_get_ticks()
+        return Window {
+            handle: windowHandle,
+            width: drawableWidth,
+            height: drawableHeight,
+            shouldCloseFlag: 0,
+            lastTime: now,
+            currentTime: now,
+            eventBuffer: evtBuf
+        }
+    }
+
+    // Each poll returns a fresh event the caller owns; automatic drop frees
+    // it, so the old single reused event (kept to avoid leaking a new object
+    // tree per poll) is no longer needed.
+    fun pollEvent() r: Event {
+        if this.eventBuffer.isNull() {
+            return Event.new()
+        }
+
+        var hasEvent = seen_sdl_poll_event(this.eventBuffer)
+        while hasEvent != 0 {
+            let rawType = hearton_seen_sdl_event_type(this.eventBuffer)
+            if rawType != EVENT_NONE {
+                return this.eventFromPolledRawType(rawType)
+            }
+            hasEvent = seen_sdl_poll_event(this.eventBuffer)
+        }
+
+        return Event.new()
+    }
+
+    fun eventFromPolledRawType(rawType: Int) r: Event {
+        var event = Event.new()
+        event.eventType = rawType
+
+        if rawType == EVENT_QUIT {
+            this.shouldCloseFlag = 1
+            return event
+        }
+
+        if rawType == EVENT_KEY_DOWN {
+            event.keyEvent.scancode = hearton_sdl_event_key_scancode(this.eventBuffer)
+            return event
+        }
+
+        if rawType == EVENT_KEY_UP {
+            event.keyEvent.scancode = hearton_sdl_event_key_scancode(this.eventBuffer)
+            return event
+        }
+
+        if rawType == EVENT_TEXT_INPUT {
+            event.text = hearton_sdl_event_text(this.eventBuffer)
+            return event
+        }
+
+        if rawType == EVENT_GAMEPAD_ADDED || rawType == EVENT_GAMEPAD_REMOVED {
+            event.deviceId = hearton_sdl_event_gamepad_id(this.eventBuffer)
+            return event
+        }
+
+        if rawType == EVENT_MOUSE_MOTION {
+            event.mouseEvent.x = hearton_sdl_event_mouse_x(this.eventBuffer)
+            event.mouseEvent.y = hearton_sdl_event_mouse_y(this.eventBuffer)
+            event.mouseEvent.deltaX = hearton_sdl_event_mouse_dx(this.eventBuffer)
+            event.mouseEvent.deltaY = hearton_sdl_event_mouse_dy(this.eventBuffer)
+            return event
+        }
+
+        if rawType == EVENT_MOUSE_BUTTON_DOWN {
+            event.mouseEvent.x = hearton_sdl_event_mouse_button_x(this.eventBuffer)
+            event.mouseEvent.y = hearton_sdl_event_mouse_button_y(this.eventBuffer)
+            event.mouseEvent.button = hearton_sdl_event_mouse_button(this.eventBuffer)
+            return event
+        }
+
+        if rawType == EVENT_MOUSE_BUTTON_UP {
+            event.mouseEvent.x = hearton_sdl_event_mouse_button_x(this.eventBuffer)
+            event.mouseEvent.y = hearton_sdl_event_mouse_button_y(this.eventBuffer)
+            event.mouseEvent.button = hearton_sdl_event_mouse_button(this.eventBuffer)
+            return event
+        }
+
+        if rawType == EVENT_MOUSE_WHEEL {
+            event.wheelEvent.deltaX = hearton_sdl_event_mouse_wheel_x(this.eventBuffer)
+            event.wheelEvent.deltaY = hearton_sdl_event_mouse_wheel_y(this.eventBuffer)
+            return event
+        }
+
+        if rawType == EVENT_WINDOW_RESIZED {
+            let eventW = hearton_sdl_event_window_w(this.eventBuffer)
+            let eventH = hearton_sdl_event_window_h(this.eventBuffer)
+            let newW = seen_sdl_window_pixel_width(this.handle, eventW)
+            let newH = seen_sdl_window_pixel_height(this.handle, eventH)
+            this.width = newW
+            this.height = newH
+            event.resizeEvent.width = newW
+            event.resizeEvent.height = newH
+            return event
+        }
+
+        if rawType == EVENT_WINDOW_MINIMIZED {
+            this.width = 0
+            this.height = 0
+            event.resizeEvent.width = 0
+            event.resizeEvent.height = 0
+            return event
+        }
+
+        if rawType == EVENT_WINDOW_RESTORED {
+            this.refreshDrawableSize()
+            event.resizeEvent.width = this.width
+            event.resizeEvent.height = this.height
+            return event
+        }
+
+        return event
+    }
+
+    fun shouldClose() r: Int {
+        return this.shouldCloseFlag
+    }
+
+    fun getTime() r: Float {
+        let ticks = seen_sdl_get_ticks()
+        return (ticks as Float) * 0.001
+    }
+
+    fun getTicksNs() r: Int {
+        return hearton_sdl_get_ticks_ns()
+    }
+
+    fun getDeltaTime() r: Float {
+        this.lastTime = this.currentTime
+        this.currentTime = seen_sdl_get_ticks()
+        let diffMs = this.currentTime - this.lastTime
+        return (diffMs as Float) * 0.001
+    }
+
+    fun setRelativeMouse(enabled: Int) {
+        seen_sdl_set_relative_mouse(enabled)
+    }
+
+    fun setSize(width: Int, height: Int) r: Int {
+        let changed = seen_sdl_set_window_size(this.handle, width, height)
+        if changed == 1 {
+            this.refreshDrawableSize()
+        }
+        return changed
+    }
+
+    fun setFullscreen(enabled: Int) r: Int {
+        let changed = seen_sdl_set_window_fullscreen(this.handle, enabled)
+        if changed == 1 {
+            this.refreshDrawableSize()
+        }
+        return changed
+    }
+
+    fun drawableWidth() r: Int {
+        return seen_sdl_window_pixel_width(this.handle, this.width)
+    }
+
+    fun drawableHeight() r: Int {
+        return seen_sdl_window_pixel_height(this.handle, this.height)
+    }
+
+    fun refreshDrawableSize() {
+        this.width = this.drawableWidth()
+        this.height = this.drawableHeight()
+    }
+
+    fun show() {
+        if this.handle != 0 {
+            seen_sdl_show_window(this.handle)
+        }
+    }
+
+    fun destroy() {
+        if not this.eventBuffer.isNull() {
+            // The window holds the only view of its event block.
+            unsafe { hearton_seen_sdl_free_event_buffer(this.eventBuffer) }
+            this.eventBuffer = memViewNull()
+        }
+        if this.handle != 0 {
+            seen_sdl_destroy_window(this.handle)
+            this.handle = 0
+        }
+        seen_sdl_quit()
+    }
+}

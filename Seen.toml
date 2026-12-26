@@ -2,12 +2,15 @@ manifest-version = 1
 
 [project]
 name = "seen_window"
-version = "0.1.0"
+version = "0.1.1"
 language = "en"
 description = "Cross-platform windows over SDL3"
 modules = [
     "src/keycodes.seen",
-    "src/window.seen"
+    "src/window.seen",
+    "src/utf8.seen",
+    "src/runtime.seen",
+    "src/engine_window.seen"
 ]
 license = "Apache-2.0"
 repository = "https://github.com/SeenLang/seen-window"
@@ -21,9 +24,11 @@ assets = []
 capabilities = ["ffi", "unsafe"]
 
 [dependencies]
+seen_mem = { package = "seen/mem", version = "^0.1.0", allow = ["ffi", "unsafe"] }
 seen_sdl3 = { package = "seen/sdl3", version = "^0.1.0", allow = ["ffi", "native-link", "unsafe"] }
 
 [package-grants]
+"seen/mem" = ["ffi", "unsafe"]
 "seen/sdl3" = ["ffi", "native-link", "unsafe"]
 
 [native.dependencies]
