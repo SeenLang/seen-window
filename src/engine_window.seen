@@ -3,23 +3,23 @@ import seen_mem.memory.{MemView, memViewNull}
 // Package-owned SDL window wrapper for HeartOn and other Seen projects.
 // Keeps the remaining native window bridge behind a shared Seen API.
 
-let EVENT_NONE = 0
-let EVENT_QUIT = 1
-let EVENT_KEY_DOWN = 2
-let EVENT_KEY_UP = 3
-let EVENT_MOUSE_MOTION = 4
-let EVENT_MOUSE_BUTTON_DOWN = 5
-let EVENT_MOUSE_BUTTON_UP = 6
-let EVENT_MOUSE_WHEEL = 7
-let EVENT_WINDOW_RESIZED = 8
-let EVENT_WINDOW_EXPOSED = 9
-let EVENT_WINDOW_FOCUS_GAINED = 10
-let EVENT_WINDOW_FOCUS_LOST = 11
-let EVENT_WINDOW_MINIMIZED = 12
-let EVENT_WINDOW_RESTORED = 13
-let EVENT_TEXT_INPUT = 14
-let EVENT_GAMEPAD_ADDED = 15
-let EVENT_GAMEPAD_REMOVED = 16
+let ENGINE_EVENT_NONE = 0
+let ENGINE_EVENT_QUIT = 1
+let ENGINE_EVENT_KEY_DOWN = 2
+let ENGINE_EVENT_KEY_UP = 3
+let ENGINE_EVENT_MOUSE_MOTION = 4
+let ENGINE_EVENT_MOUSE_BUTTON_DOWN = 5
+let ENGINE_EVENT_MOUSE_BUTTON_UP = 6
+let ENGINE_EVENT_MOUSE_WHEEL = 7
+let ENGINE_EVENT_WINDOW_RESIZED = 8
+let ENGINE_EVENT_WINDOW_EXPOSED = 9
+let ENGINE_EVENT_WINDOW_FOCUS_GAINED = 10
+let ENGINE_EVENT_WINDOW_FOCUS_LOST = 11
+let ENGINE_EVENT_WINDOW_MINIMIZED = 12
+let ENGINE_EVENT_WINDOW_RESTORED = 13
+let ENGINE_EVENT_TEXT_INPUT = 14
+let ENGINE_EVENT_GAMEPAD_ADDED = 15
+let ENGINE_EVENT_GAMEPAD_REMOVED = 16
 
 fun seen_window_ticks() r: Int {
     return seen_sdl_get_ticks()
@@ -29,71 +29,71 @@ fun seen_window_ticks_ns() r: Int {
     return hearton_sdl_get_ticks_ns()
 }
 
-class KeyEvent {
+class EngineKeyEvent {
     var scancode: Int
     var keycode: Int
     var modifiers: Int
 
-    static fun new() r: KeyEvent {
-        return KeyEvent { scancode: 0, keycode: 0, modifiers: 0 }
+    static fun new() r: EngineKeyEvent {
+        return EngineKeyEvent { scancode: 0, keycode: 0, modifiers: 0 }
     }
 }
 
-class MouseEvent {
+class EngineMouseEvent {
     var x: Int
     var y: Int
     var deltaX: Int
     var deltaY: Int
     var button: Int
 
-    static fun new() r: MouseEvent {
-        return MouseEvent { x: 0, y: 0, deltaX: 0, deltaY: 0, button: 0 }
+    static fun new() r: EngineMouseEvent {
+        return EngineMouseEvent { x: 0, y: 0, deltaX: 0, deltaY: 0, button: 0 }
     }
 }
 
-class WheelEvent {
+class EngineWheelEvent {
     var deltaX: Float
     var deltaY: Float
 
-    static fun new() r: WheelEvent {
-        return WheelEvent { deltaX: 0.0, deltaY: 0.0 }
+    static fun new() r: EngineWheelEvent {
+        return EngineWheelEvent { deltaX: 0.0, deltaY: 0.0 }
     }
 }
 
-class ResizeEvent {
+class EngineResizeEvent {
     var width: Int
     var height: Int
 
-    static fun new() r: ResizeEvent {
-        return ResizeEvent { width: 0, height: 0 }
+    static fun new() r: EngineResizeEvent {
+        return EngineResizeEvent { width: 0, height: 0 }
     }
 }
 
-class Event {
+class EngineEvent {
     var eventType: Int
-    var keyEvent: KeyEvent
-    var mouseEvent: MouseEvent
-    var wheelEvent: WheelEvent
-    var resizeEvent: ResizeEvent
-    // EVENT_TEXT_INPUT: the UTF-8 text typed.
+    var keyEvent: EngineKeyEvent
+    var mouseEvent: EngineMouseEvent
+    var wheelEvent: EngineWheelEvent
+    var resizeEvent: EngineResizeEvent
+    // ENGINE_EVENT_TEXT_INPUT: the UTF-8 text typed.
     var text: String
-    // EVENT_GAMEPAD_ADDED / EVENT_GAMEPAD_REMOVED: the joystick instance id.
+    // ENGINE_EVENT_GAMEPAD_ADDED / ENGINE_EVENT_GAMEPAD_REMOVED: the joystick instance id.
     var deviceId: Int
 
-    static fun new() r: Event {
-        return Event {
-            eventType: EVENT_NONE,
-            keyEvent: KeyEvent.new(),
-            mouseEvent: MouseEvent.new(),
-            wheelEvent: WheelEvent.new(),
-            resizeEvent: ResizeEvent.new(),
+    static fun new() r: EngineEvent {
+        return EngineEvent {
+            eventType: ENGINE_EVENT_NONE,
+            keyEvent: EngineKeyEvent.new(),
+            mouseEvent: EngineMouseEvent.new(),
+            wheelEvent: EngineWheelEvent.new(),
+            resizeEvent: EngineResizeEvent.new(),
             text: "",
             deviceId: 0
         }
     }
 }
 
-class Window {
+class EngineWindow {
     var handle: Int
     var width: Int
     var height: Int
@@ -103,8 +103,8 @@ class Window {
     // Native SDL_Event block owned by this window; freed by destroy().
     var eventBuffer: MemView
 
-    static fun invalid() r: Window {
-        return Window {
+    static fun invalid() r: EngineWindow {
+        return EngineWindow {
             handle: 0,
             width: 0,
             height: 0,
@@ -115,7 +115,7 @@ class Window {
         }
     }
 
-    static fun newVulkan(title: String, width: Int, height: Int) r: Window {
+    static fun newVulkan(title: String, width: Int, height: Int) r: EngineWindow {
         let initResult = seen_sdl_init()
         var windowHandle = 0
         var evtBuf = memViewNull()
@@ -131,7 +131,7 @@ class Window {
             }
         }
         let now = seen_sdl_get_ticks()
-        return Window {
+        return EngineWindow {
             handle: windowHandle,
             width: drawableWidth,
             height: drawableHeight,
@@ -145,53 +145,53 @@ class Window {
     // Each poll returns a fresh event the caller owns; automatic drop frees
     // it, so the old single reused event (kept to avoid leaking a new object
     // tree per poll) is no longer needed.
-    fun pollEvent() r: Event {
+    fun pollEvent() r: EngineEvent {
         if this.eventBuffer.isNull() {
-            return Event.new()
+            return EngineEvent.new()
         }
 
         var hasEvent = seen_sdl_poll_event(this.eventBuffer)
         while hasEvent != 0 {
             let rawType = hearton_seen_sdl_event_type(this.eventBuffer)
-            if rawType != EVENT_NONE {
+            if rawType != ENGINE_EVENT_NONE {
                 return this.eventFromPolledRawType(rawType)
             }
             hasEvent = seen_sdl_poll_event(this.eventBuffer)
         }
 
-        return Event.new()
+        return EngineEvent.new()
     }
 
-    fun eventFromPolledRawType(rawType: Int) r: Event {
-        var event = Event.new()
+    fun eventFromPolledRawType(rawType: Int) r: EngineEvent {
+        var event = EngineEvent.new()
         event.eventType = rawType
 
-        if rawType == EVENT_QUIT {
+        if rawType == ENGINE_EVENT_QUIT {
             this.shouldCloseFlag = 1
             return event
         }
 
-        if rawType == EVENT_KEY_DOWN {
+        if rawType == ENGINE_EVENT_KEY_DOWN {
             event.keyEvent.scancode = hearton_sdl_event_key_scancode(this.eventBuffer)
             return event
         }
 
-        if rawType == EVENT_KEY_UP {
+        if rawType == ENGINE_EVENT_KEY_UP {
             event.keyEvent.scancode = hearton_sdl_event_key_scancode(this.eventBuffer)
             return event
         }
 
-        if rawType == EVENT_TEXT_INPUT {
+        if rawType == ENGINE_EVENT_TEXT_INPUT {
             event.text = hearton_sdl_event_text(this.eventBuffer)
             return event
         }
 
-        if rawType == EVENT_GAMEPAD_ADDED || rawType == EVENT_GAMEPAD_REMOVED {
+        if rawType == ENGINE_EVENT_GAMEPAD_ADDED || rawType == ENGINE_EVENT_GAMEPAD_REMOVED {
             event.deviceId = hearton_sdl_event_gamepad_id(this.eventBuffer)
             return event
         }
 
-        if rawType == EVENT_MOUSE_MOTION {
+        if rawType == ENGINE_EVENT_MOUSE_MOTION {
             event.mouseEvent.x = hearton_sdl_event_mouse_x(this.eventBuffer)
             event.mouseEvent.y = hearton_sdl_event_mouse_y(this.eventBuffer)
             event.mouseEvent.deltaX = hearton_sdl_event_mouse_dx(this.eventBuffer)
@@ -199,27 +199,27 @@ class Window {
             return event
         }
 
-        if rawType == EVENT_MOUSE_BUTTON_DOWN {
+        if rawType == ENGINE_EVENT_MOUSE_BUTTON_DOWN {
             event.mouseEvent.x = hearton_sdl_event_mouse_button_x(this.eventBuffer)
             event.mouseEvent.y = hearton_sdl_event_mouse_button_y(this.eventBuffer)
             event.mouseEvent.button = hearton_sdl_event_mouse_button(this.eventBuffer)
             return event
         }
 
-        if rawType == EVENT_MOUSE_BUTTON_UP {
+        if rawType == ENGINE_EVENT_MOUSE_BUTTON_UP {
             event.mouseEvent.x = hearton_sdl_event_mouse_button_x(this.eventBuffer)
             event.mouseEvent.y = hearton_sdl_event_mouse_button_y(this.eventBuffer)
             event.mouseEvent.button = hearton_sdl_event_mouse_button(this.eventBuffer)
             return event
         }
 
-        if rawType == EVENT_MOUSE_WHEEL {
+        if rawType == ENGINE_EVENT_MOUSE_WHEEL {
             event.wheelEvent.deltaX = hearton_sdl_event_mouse_wheel_x(this.eventBuffer)
             event.wheelEvent.deltaY = hearton_sdl_event_mouse_wheel_y(this.eventBuffer)
             return event
         }
 
-        if rawType == EVENT_WINDOW_RESIZED {
+        if rawType == ENGINE_EVENT_WINDOW_RESIZED {
             let eventW = hearton_sdl_event_window_w(this.eventBuffer)
             let eventH = hearton_sdl_event_window_h(this.eventBuffer)
             let newW = seen_sdl_window_pixel_width(this.handle, eventW)
@@ -231,7 +231,7 @@ class Window {
             return event
         }
 
-        if rawType == EVENT_WINDOW_MINIMIZED {
+        if rawType == ENGINE_EVENT_WINDOW_MINIMIZED {
             this.width = 0
             this.height = 0
             event.resizeEvent.width = 0
@@ -239,7 +239,7 @@ class Window {
             return event
         }
 
-        if rawType == EVENT_WINDOW_RESTORED {
+        if rawType == ENGINE_EVENT_WINDOW_RESTORED {
             this.refreshDrawableSize()
             event.resizeEvent.width = this.width
             event.resizeEvent.height = this.height
